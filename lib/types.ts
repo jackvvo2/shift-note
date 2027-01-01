@@ -32,11 +32,14 @@ export type ShiftLists = {
 };
 
 export type AnalyzeResponse = {
-  /** "cached" is an earlier real Gemini result; "demo" never came from Gemini. */
-  mode: "live" | "cached" | "demo";
+  /**
+   * "live": Gemini answered this request. "cache": Gemini was called and refused with a
+   * 429 or 503, so this is its last live result. "demo": no key is set, Gemini not called.
+   */
+  source: "live" | "cache" | "demo";
   model: string | null;
   restaurant: string;
   lists: ShiftLists;
   notice: string;
-  cached?: { at: string; reason: "busy" | "quota" | "timeout" };
+  cached?: { at: string; reason: "busy" | "quota" };
 };

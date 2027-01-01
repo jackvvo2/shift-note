@@ -81,7 +81,7 @@ textarea {
   color: var(--ok);
 }
 
-.badge.cached {
+.badge.cache {
   color: var(--warn);
 }
 

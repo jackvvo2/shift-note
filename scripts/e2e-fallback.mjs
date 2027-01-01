@@ -18,7 +18,13 @@ app.stdout.on("data", (chunk) => (serverLog += chunk));
 app.stderr.on("data", (chunk) => (serverLog += chunk));
 
 let visitor = 0;
+const newVisitor = () => ({ ip: `10.0.0.${(visitor += 1)}`, cookie: "" });
+
 async function analyze(fields, ...responses) {
+  return analyzeAs(newVisitor(), fields, ...responses);
+}
+
+async function analyzeAs(who, fields, ...responses) {
   gemini.state.calls = 0;
   gemini.state.queue = responses;
   const form = new FormData();
@@ -27,8 +33,9 @@ async function analyze(fields, ...responses) {
   const response = await fetch(`${BASE}/api/analyze`, {
     method: "POST",
     body: form,
-    headers: { "x-forwarded-for": `10.0.0.${(visitor += 1)}` },
+    headers: { "x-forwarded-for": who.ip, cookie: who.cookie },
   });
+  who.cookie = response.headers.get("set-cookie")?.split(";")[0] ?? who.cookie;
   const text = await response.text();
   assert.equal(text.includes(FAKE_KEY), false, "the key must not reach the browser");
   assert.equal(Number(response.headers.get("x-gemini-attempts") ?? 0), gemini.state.calls);
@@ -52,7 +59,7 @@ try {
   await check("sample, 429: seeded real result, one call", async () => {
     const r = await analyze(sample, 429);
     assert.equal(r.status, 200);
-    assert.equal(r.body.mode, "cached");
+    assert.equal(r.body.source, "cache");
     assert.deepEqual(r.body.cached, { at: SEEDED_AT, reason: "quota" });
     assert.equal(r.calls, 1);
   });
@@ -70,7 +77,7 @@ try {
     assert.equal(busy.body.lists, undefined);
   });
   await check("upload success does not replace the saved sample", async () => {
-    assert.equal((await analyze(upload, "ok")).body.mode, "live");
+    assert.equal((await analyze(upload, "ok")).body.source, "live");
     assert.equal((await analyze(sample, 429)).body.cached.at, SEEDED_AT);
   });
   await check("sample, bad request or garbled output: error, not the cache", async () => {
@@ -79,15 +86,53 @@ try {
   });
   await check("sample, 503 then success: live, and saved for next time", async () => {
     const r = await analyze(sample, 503, "ok");
-    assert.equal(r.body.mode, "live");
+    assert.equal(r.body.source, "live");
+    assert.equal(r.body.cached, undefined);
     assert.equal(r.calls, 2);
     const next = await analyze(sample, 429);
     assert.equal(next.body.lists.prep[0].text, "FAKE herb oil");
     assert.ok(Date.now() - Date.parse(next.body.cached.at) < 60_000);
   });
-  await check("sample, hung Gemini: cached result before the host's 30 s limit", async () => {
+  await check("sample, working Gemini: always a new live call, even with a saved result", async () => {
+    const r = await analyze(sample, "ok");
+    assert.equal(r.body.source, "live");
+    assert.equal(r.calls, 1);
+  });
+  await check("one browser: 3 analyses in 10 minutes, then a friendly message and no Gemini call", async () => {
+    const who = newVisitor();
+    for (let i = 0; i < 3; i += 1) assert.equal((await analyzeAs(who, sample, "ok")).status, 200);
+    const blocked = await analyzeAs(who, sample, "ok");
+    assert.equal(blocked.status, 429);
+    assert.match(blocked.body.error, /You have used 3 analyses.*about 10 minutes/);
+    assert.equal(blocked.body.lists, undefined);
+    assert.equal(blocked.calls, 0);
+    who.ip = newVisitor().ip;
+    assert.equal((await analyzeAs(who, sample, "ok")).calls, 0, "a new address must not reset it");
+  });
+  await check("one address without cookies: 6 in 10 minutes, also when sent all at once", async () => {
+    const { ip } = newVisitor();
+    gemini.state.calls = 0;
+    gemini.state.queue = [];
+    const statuses = await Promise.all(
+      Array.from({ length: 12 }, async () => {
+        const body = new FormData();
+        body.append("sample", "1");
+        const headers = { "x-forwarded-for": ip };
+        return (await fetch(`${BASE}/api/analyze`, { method: "POST", body, headers })).status;
+      }),
+    );
+    assert.equal(statuses.filter((status) => status === 200).length, 6);
+    assert.equal(gemini.state.calls, 6);
+  });
+  await check("rejected input does not use up a visitor's tries", async () => {
+    const who = newVisitor();
+    for (let i = 0; i < 5; i += 1) assert.equal((await analyzeAs(who, { x: "1" })).status, 400);
+    assert.equal((await analyzeAs(who, sample, "ok")).status, 200);
+  });
+  await check("sample, hung Gemini: error, not the cache, before the host's 30 s limit", async () => {
     const r = await analyze(sample, "hang");
-    assert.equal(r.body.cached.reason, "timeout");
+    assert.equal(r.status, 504);
+    assert.equal(r.body.lists, undefined);
     assert.ok(r.ms < 28_000, `${r.ms} ms`);
   });
   await check("empty submission: clear message, no Gemini call", async () => {

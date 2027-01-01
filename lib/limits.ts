@@ -7,8 +7,21 @@ export const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 export const GEMINI_BUDGET_MS = 25_000;
 export const RETRY_BACKOFF_MS = 1_500;
 export const MIN_RETRY_MS = 6_000;
-export const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
-export const RATE_LIMIT_MAX = 8;
+
+export type RateRule = { by: "cookie" | "ip"; windowMs: number; max: number };
+
+const TEN_MINUTES = 10 * 60 * 1000;
+const ONE_DAY = 24 * 60 * 60 * 1000;
+
+// Gemini's free tier allows 20 requests a day for the whole site, and one analysis uses
+// up to 2. The daily rules keep any one visitor under that; 10-minute rules alone would
+// not. The address rule is looser because several people can share one network.
+export const RATE_LIMITS: RateRule[] = [
+  { by: "cookie", windowMs: TEN_MINUTES, max: 3 },
+  { by: "ip", windowMs: TEN_MINUTES, max: 6 },
+  { by: "cookie", windowMs: ONE_DAY, max: 8 },
+  { by: "ip", windowMs: ONE_DAY, max: 8 },
+];
 
 export const AUDIO_TYPES = new Set([
   "audio/wav",

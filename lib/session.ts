@@ -3,7 +3,7 @@ import type { AnalyzeResponse } from "./types";
 
 // Decisions stay in the owner's own browser: the site is public and has no sign-in,
 // so a shared server copy would let one visitor change another's approvals.
-const KEY = "shift-note:session:v1";
+const KEY = "shift-note:session:v2";
 
 export type Session = { result: AnalyzeResponse | null; review: Review; sample: boolean };
 

@@ -17,8 +17,7 @@ const EMPTY_REVIEW: Review = { lines: {}, log: [] };
 
 const CACHE_REASONS = {
   busy: "Live Gemini busy",
-  quota: "Live Gemini quota used up",
-  timeout: "Live Gemini too slow",
+  quota: "Live Gemini limit reached",
 } as const;
 
 const LISTS: { name: ListName; title: string }[] = [
@@ -40,6 +39,7 @@ export function ShiftApp() {
   const [result, setResult] = useState<AnalyzeResponse | null>(null);
   const [review, setReview] = useState<Review>(EMPTY_REVIEW);
   const [restored, setRestored] = useState(false);
+  const [reopened, setReopened] = useState(false);
   const [activeSource, setActiveSource] = useState<LineSource | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -58,6 +58,7 @@ export function ShiftApp() {
     const saved = loadSession();
     if (saved) {
       setResult(saved.result);
+      setReopened(Boolean(saved.result));
       setReview(saved.review);
       if (saved.sample) {
         setSampleLoaded(true);
@@ -192,6 +193,7 @@ export function ShiftApp() {
       }
       const next = data as AnalyzeResponse;
       setResult(next);
+      setReopened(false);
       setReview((current) => startReview(next.lists, current.log));
       setActiveSource(null);
       requestAnimationFrame(() => {
@@ -217,7 +219,7 @@ export function ShiftApp() {
 
   const now = () => new Date().toISOString();
   const canAnalyze = !recording && (sampleLoaded || Boolean(audioFile) || photos.length > 0);
-  const mode = result?.mode ?? status?.mode;
+  const mode = result?.source ?? status?.mode;
   const model = result?.model ?? status?.model;
   const sentences = splitSentences(result?.lists.transcript || "");
 
@@ -234,7 +236,7 @@ export function ShiftApp() {
         {mode ? (
           <div className={`badge ${mode}`}>
             {mode === "live" ? `Live · ${model}` : null}
-            {mode === "cached" ? `Saved live result · ${model}` : null}
+            {mode === "cache" ? `Saved live result · ${model}` : null}
             {mode === "demo" ? "Demo mode · Gemini key not set" : null}
           </div>
         ) : null}
@@ -323,6 +325,12 @@ export function ShiftApp() {
 
       {result ? (
         <section className="card" style={{ marginTop: 16 }} ref={resultsRef}>
+          {reopened ? (
+            <p className="hint">
+              Reopened from this browser so your decisions are kept. Build the lists again to make
+              a new live Gemini call.
+            </p>
+          ) : null}
           {result.cached ? (
             <p className="banner" role="status">
               <strong>
