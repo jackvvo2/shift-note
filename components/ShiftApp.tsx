@@ -24,6 +24,7 @@ export function ShiftApp() {
   const chunksRef = useRef<Blob[]>([]);
   const resultsRef = useRef<HTMLElement | null>(null);
   const sourceRef = useRef<HTMLDivElement | null>(null);
+  const photoRefs = useRef<Record<string, HTMLElement | null>>({});
 
   useEffect(() => {
     fetch("/api/status")
@@ -139,6 +140,10 @@ export function ShiftApp() {
   function openSource(source: LineSource) {
     setActiveSource(source);
     requestAnimationFrame(() => {
+      if (source.kind === "photo" && source.photoId && photoRefs.current[source.photoId]) {
+        photoRefs.current[source.photoId]?.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
       sourceRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
   }
@@ -209,6 +214,9 @@ export function ShiftApp() {
               {previewPhotos.map((photo) => (
                 <figure
                   key={photo.id}
+                  ref={(node) => {
+                    photoRefs.current[photo.id] = node;
+                  }}
                   className={activeSource?.photoId === photo.id ? "active" : undefined}
                 >
                   <img src={photo.src} alt={photo.label} />
