@@ -1,4 +1,5 @@
 export type SourceKind = "memo" | "photo";
+export type ListName = "prep" | "order" | "repair";
 
 export type LineSource = {
   kind: SourceKind;
@@ -26,14 +27,16 @@ export type ShiftLists = {
   order: ShiftLine[];
   repair: ShiftLine[];
   flaggedInstructions: FlaggedInstruction[];
+  /** Lines Gemini returned without a traceable source. They are not shown. */
+  unsourcedCount?: number;
 };
 
-export type AnalyzeMode = "live" | "demo";
-
 export type AnalyzeResponse = {
-  mode: AnalyzeMode;
+  /** "cached" is an earlier real Gemini result; "demo" never came from Gemini. */
+  mode: "live" | "cached" | "demo";
   model: string | null;
   restaurant: string;
   lists: ShiftLists;
   notice: string;
+  cached?: { at: string; reason: "busy" | "quota" | "timeout" };
 };

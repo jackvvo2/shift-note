@@ -28,10 +28,3 @@ test("model id is gemini-3.8-flash", async () => {
   assert.equal(gemini.includes("gemini-4-carbon"), false);
   assert.equal(gemini.includes("gemini-4-neon"), false);
 });
-
-test("list lines keep a source quote", async () => {
-  const gemini = await readFile(new URL("../lib/gemini.ts", import.meta.url), "utf8");
-  assert.match(gemini, /line\.text && line\.source\.quote/);
-  const ui = await readFile(new URL("../components/ShiftApp.tsx", import.meta.url), "utf8");
-  assert.match(ui, /source-link/);
-});

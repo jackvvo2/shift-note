@@ -4,11 +4,11 @@ import { NextResponse } from "next/server";
 import { demoLists } from "@/lib/demo-result";
 import {
   analyzeWithGemini,
+  describeGeminiError,
   geminiConfigured,
   MODEL_ID,
-  probeGemini,
-  sanitizeGeminiError,
   type MediaPart,
+  type PhotoPart,
 } from "@/lib/gemini";
 import {
   AUDIO_TYPES,
@@ -18,8 +18,12 @@ import {
   MAX_TOTAL_BYTES,
   PHOTO_TYPES,
 } from "@/lib/limits";
+import { countLines } from "@/lib/normalize";
 import { allowRequest } from "@/lib/rate-limit";
+import { GeminiFailure, type FailureReason } from "@/lib/reliability";
 import { RESTAURANT, SAMPLE_PHOTOS } from "@/lib/sample";
+import { readSample, saveSample } from "@/lib/sample-cache";
+import type { AnalyzeResponse } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -36,19 +40,41 @@ function jsonError(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
 
-async function fileToPart(file: File, photoId?: string): Promise<MediaPart> {
+function reply(body: AnalyzeResponse, attempts: number) {
+  // Lets a test count how many quota-spending Gemini requests one click made.
+  return NextResponse.json(body, { headers: { "x-gemini-attempts": String(attempts) } });
+}
+
+const FAILURE_MESSAGES: Record<FailureReason, string> = {
+  busy: "Gemini is busy right now, so your notes were not read. Try again in a minute.",
+  quota: "The free Gemini limit is used up for now, so your notes were not read. Try again later.",
+  timeout: "Gemini took too long, so your notes were not read. Try a shorter memo or fewer photos.",
+  other: "Gemini could not read this shift. Check the memo and photos, then try again.",
+};
+
+async function cachedSample(reason: FailureReason) {
+  if (reason === "other") return null;
+  try {
+    const cached = await readSample();
+    return cached ? { ...cached, reason } : null;
+  } catch (error) {
+    console.error("sample cache read failed:", error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+async function fileToPart(file: File): Promise<MediaPart> {
   const buffer = Buffer.from(await file.arrayBuffer());
   return {
     mimeType: file.type || "application/octet-stream",
     data: buffer.toString("base64"),
-    photoId,
   };
 }
 
-async function loadSample(): Promise<{ audio: MediaPart; photos: MediaPart[] }> {
+async function loadSample(): Promise<{ audio: MediaPart; photos: PhotoPart[] }> {
   const dir = path.join(process.cwd(), "public", "sample");
   const audioBytes = await readFile(path.join(dir, "memo.mp3"));
-  const photos: MediaPart[] = [];
+  const photos: PhotoPart[] = [];
   for (const photo of SAMPLE_PHOTOS) {
     const bytes = await readFile(path.join(dir, photo.file));
     photos.push({
@@ -79,10 +105,8 @@ export async function POST(request: Request) {
   }
 
   const useSample = String(form.get("sample") || "") === "1";
-  const probe = String(form.get("probe") || "");
-  const note = String(form.get("note") || "").trim();
   let audio: MediaPart | undefined;
-  const photos: MediaPart[] = [];
+  const photos: PhotoPart[] = [];
   let total = 0;
 
   try {
@@ -119,67 +143,80 @@ export async function POST(request: Request) {
           return jsonError("A photo is too large. Keep each photo under 6 MB.", 400);
         }
         total += photo.size;
-        photos.push(await fileToPart(photo, `upload-${index + 1}`));
+        const part = await fileToPart(photo);
+        photos.push({
+          ...part,
+          mimeType: photo.type || "image/jpeg",
+          photoId: `upload-${index + 1}`,
+        });
       }
     }
   } catch {
-    return jsonError("Could not read the sample shift files.", 500);
+    return jsonError("Could not read those files. Try adding them again.", 500);
   }
 
   if (total > MAX_TOTAL_BYTES) {
     return jsonError("Those files together are too large. Remove a photo and try again.", 400);
   }
 
-  if (!audio && photos.length === 0 && !note && probe !== "text") {
+  if (!audio && photos.length === 0) {
     return jsonError("Add a voice memo, a photo, or load the sample shift.", 400);
   }
 
   if (!geminiConfigured()) {
-    return NextResponse.json({
-      mode: "demo",
-      model: null,
-      restaurant: RESTAURANT,
-      lists: demoLists(),
-      notice:
-        "Demo mode: GEMINI_API_KEY is not set on the server. These lists are labeled sample output, not a Gemini result.",
-    });
+    return reply(
+      {
+        mode: "demo",
+        model: null,
+        restaurant: RESTAURANT,
+        lists: demoLists(),
+        notice:
+          "Demo mode: no Gemini key is set on the server. These lists are labeled sample output, not a Gemini result.",
+      },
+      0,
+    );
   }
 
   try {
-    if (probe) {
-      const prompt =
-        probe === "text"
-          ? note || "Reply with exactly: SHIFT_NOTE_TEXT_OK"
-          : probe === "audio"
-            ? "Transcribe this closing memo. Include the sentence about Meyer lemons."
-            : probe === "image"
-              ? "Read this close sheet photo. What restaurant name is printed at the top?"
-              : "You have a voice memo and photos. Name the restaurant, one prep item, and the lime invoice price.";
-      const started = Date.now();
-      const excerpt = await probeGemini({ audio, photos, note: prompt, prompt });
-      return NextResponse.json({
-        mode: "live",
-        model: MODEL_ID,
-        probe,
-        ms: Date.now() - started,
-        excerpt: excerpt.slice(0, 800),
+    const { lists, attempts } = await analyzeWithGemini({ audio, photos });
+    if (useSample && countLines(lists) > 0) {
+      await saveSample(lists, MODEL_ID).catch((error: unknown) => {
+        console.error("sample cache write failed:", error instanceof Error ? error.message : error);
       });
     }
-
-    const lists = await analyzeWithGemini({ audio, photos, note });
-    return NextResponse.json({
-      mode: "live",
-      model: MODEL_ID,
-      restaurant: RESTAURANT,
-      lists,
-      notice: "Live Gemini result from gemini-3.8-flash. Nothing has been ordered.",
-    });
+    return reply(
+      {
+        mode: "live",
+        model: MODEL_ID,
+        restaurant: RESTAURANT,
+        lists,
+        notice: `Live result from ${MODEL_ID}. Nothing has been ordered.`,
+      },
+      attempts,
+    );
   } catch (error) {
-    const aborted = error instanceof Error && error.name === "AbortError";
-    const detail = sanitizeGeminiError(error);
-    const message = aborted
-      ? "Gemini took too long. Try again with a shorter memo or fewer photos."
-      : "Gemini could not read this shift. Check the memo and photos, then retry.";
-    return NextResponse.json({ error: message, detail }, { status: aborted ? 504 : 502 });
+    const reason = error instanceof GeminiFailure ? error.reason : "other";
+    const attempts = error instanceof GeminiFailure ? error.attempts : 0;
+    console.error(`gemini failed (${reason}, ${attempts} attempts):`, describeGeminiError(error));
+
+    const cached = useSample ? await cachedSample(reason) : null;
+    if (cached) {
+      return reply(
+        {
+          mode: "cached",
+          model: cached.model,
+          restaurant: RESTAURANT,
+          lists: cached.lists,
+          notice: "An earlier live Gemini result for this same sample shift. Nothing has been ordered.",
+          cached: { at: cached.capturedAt, reason: cached.reason },
+        },
+        attempts,
+      );
+    }
+    const status = { busy: 503, quota: 429, timeout: 504, other: 502 }[reason];
+    return NextResponse.json(
+      { error: FAILURE_MESSAGES[reason] },
+      { status, headers: { "x-gemini-attempts": String(attempts) } },
+    );
   }
 }
