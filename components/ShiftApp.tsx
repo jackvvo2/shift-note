@@ -1,12 +1,31 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { decide, editLine, startReview, type Review } from "@/lib/review";
 import { SAMPLE_PHOTOS } from "@/lib/sample";
-import type { AnalyzeResponse, LineSource, ShiftLine } from "@/lib/types";
+import { formatTime } from "@/lib/format";
+import { clearSession, loadSession, saveSession } from "@/lib/session";
+import type { AnalyzeResponse, LineSource, ListName } from "@/lib/types";
+import { ActionLog } from "./ActionLog";
+import { ListCard } from "./ListCard";
 
 type Status = { mode: "live" | "demo"; model: string | null };
 
 type PreviewPhoto = { id: string; src: string; label: string };
+
+const EMPTY_REVIEW: Review = { lines: {}, log: [] };
+
+const CACHE_REASONS = {
+  busy: "Live Gemini busy",
+  quota: "Live Gemini quota used up",
+  timeout: "Live Gemini too slow",
+} as const;
+
+const LISTS: { name: ListName; title: string }[] = [
+  { name: "prep", title: "Prep" },
+  { name: "order", title: "Order" },
+  { name: "repair", title: "Repair" },
+];
 
 export function ShiftApp() {
   const [status, setStatus] = useState<Status | null>(null);
@@ -19,6 +38,8 @@ export function ShiftApp() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalyzeResponse | null>(null);
+  const [review, setReview] = useState<Review>(EMPTY_REVIEW);
+  const [restored, setRestored] = useState(false);
   const [activeSource, setActiveSource] = useState<LineSource | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -34,11 +55,31 @@ export function ShiftApp() {
   }, []);
 
   useEffect(() => {
+    const saved = loadSession();
+    if (saved) {
+      setResult(saved.result);
+      setReview(saved.review);
+      if (saved.sample) {
+        setSampleLoaded(true);
+        setAudioUrl("/sample/memo.mp3");
+      }
+    }
+    setRestored(true);
+  }, []);
+
+  useEffect(() => {
+    if (restored) saveSession({ result, review, sample: sampleLoaded });
+  }, [restored, result, review, sampleLoaded]);
+
+  useEffect(() => {
     return () => {
-      if (audioUrl && audioUrl.startsWith("blob:")) URL.revokeObjectURL(audioUrl);
-      photoUrls.forEach((url) => URL.revokeObjectURL(url));
+      if (audioUrl?.startsWith("blob:")) URL.revokeObjectURL(audioUrl);
     };
-  }, [audioUrl, photoUrls]);
+  }, [audioUrl]);
+
+  useEffect(() => {
+    return () => photoUrls.forEach((url) => URL.revokeObjectURL(url));
+  }, [photoUrls]);
 
   const previewPhotos = useMemo<PreviewPhoto[]>(() => {
     if (sampleLoaded) {
@@ -51,15 +92,34 @@ export function ShiftApp() {
     }));
   }, [sampleLoaded, photoUrls, photos]);
 
+  /** New notes make the old lists stale. The action log stays. */
+  function clearLists() {
+    setResult(null);
+    setReview((current) => ({ lines: {}, log: current.log }));
+    setActiveSource(null);
+    setError(null);
+  }
+
+  function startOver() {
+    if (!window.confirm("Clear the lists and the action log from this browser?")) return;
+    clearSession();
+    clearLists();
+    setReview(EMPTY_REVIEW);
+    setSampleLoaded(false);
+    setAudioFile(null);
+    setAudioUrl(null);
+    setPhotos([]);
+    setPhotoUrls([]);
+  }
+
   function loadSample() {
+    if (sampleLoaded) return;
+    clearLists();
     setSampleLoaded(true);
     setAudioFile(null);
     setPhotos([]);
     setPhotoUrls([]);
     setAudioUrl("/sample/memo.mp3");
-    setResult(null);
-    setActiveSource(null);
-    setError(null);
   }
 
   async function startRecording() {
@@ -74,6 +134,7 @@ export function ShiftApp() {
       recorder.onstop = () => {
         const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
         const file = new File([blob], "memo.webm", { type: blob.type });
+        clearLists();
         setSampleLoaded(false);
         setAudioFile(file);
         setAudioUrl(URL.createObjectURL(blob));
@@ -96,13 +157,18 @@ export function ShiftApp() {
   function onAudioPicked(fileList: FileList | null) {
     const file = fileList?.[0];
     if (!file) return;
+    clearLists();
     setSampleLoaded(false);
+
     setAudioFile(file);
     setAudioUrl(URL.createObjectURL(file));
   }
 
   function onPhotosPicked(fileList: FileList | null) {
     const next = Array.from(fileList || []).slice(0, 4);
+    if (next.length === 0) return;
+    clearLists();
+    if (sampleLoaded) setAudioUrl(null);
     setSampleLoaded(false);
     setPhotos(next);
     setPhotoUrls(next.map((file) => URL.createObjectURL(file)));
@@ -111,8 +177,6 @@ export function ShiftApp() {
   async function analyze() {
     setBusy(true);
     setError(null);
-    setResult(null);
-    setActiveSource(null);
     try {
       const form = new FormData();
       if (sampleLoaded) {
@@ -122,11 +186,14 @@ export function ShiftApp() {
         photos.forEach((photo) => form.append("photos", photo));
       }
       const response = await fetch("/api/analyze", { method: "POST", body: form });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || "Analyze failed.");
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data) {
+        throw new Error(data?.error || "The server did not answer in time. Try again.");
       }
-      setResult(data as AnalyzeResponse);
+      const next = data as AnalyzeResponse;
+      setResult(next);
+      setReview((current) => startReview(next.lists, current.log));
+      setActiveSource(null);
       requestAnimationFrame(() => {
         resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       });
@@ -148,7 +215,10 @@ export function ShiftApp() {
     });
   }
 
-  const canAnalyze = sampleLoaded || Boolean(audioFile) || photos.length > 0;
+  const now = () => new Date().toISOString();
+  const canAnalyze = !recording && (sampleLoaded || Boolean(audioFile) || photos.length > 0);
+  const mode = result?.mode ?? status?.mode;
+  const model = result?.model ?? status?.model;
   const sentences = splitSentences(result?.lists.transcript || "");
 
   return (
@@ -161,11 +231,13 @@ export function ShiftApp() {
             Nothing is ordered from this screen.
           </p>
         </div>
-        <div className={`badge ${status?.mode === "live" ? "live" : "demo"}`}>
-          {status?.mode === "live"
-            ? `Live · ${status.model}`
-            : "Demo mode · Gemini key not set"}
-        </div>
+        {mode ? (
+          <div className={`badge ${mode}`}>
+            {mode === "live" ? `Live · ${model}` : null}
+            {mode === "cached" ? `Saved live result · ${model}` : null}
+            {mode === "demo" ? "Demo mode · Gemini key not set" : null}
+          </div>
+        ) : null}
       </header>
 
       <section className="grid two">
@@ -175,7 +247,7 @@ export function ShiftApp() {
             Record a memo, add photos, or load the synthetic sample shift in one tap.
           </p>
           <div className="row">
-            <button type="button" onClick={loadSample}>
+            <button type="button" onClick={loadSample} disabled={busy || recording}>
               Load sample shift
             </button>
             {recording ? (
@@ -183,7 +255,7 @@ export function ShiftApp() {
                 Stop recording
               </button>
             ) : (
-              <button type="button" className="secondary" onClick={startRecording}>
+              <button type="button" className="secondary" onClick={startRecording} disabled={busy}>
                 Record memo
               </button>
             )}
@@ -195,6 +267,7 @@ export function ShiftApp() {
               <input
                 type="file"
                 accept="audio/*"
+                disabled={busy || recording}
                 onChange={(event) => onAudioPicked(event.target.files)}
               />
             </label>
@@ -203,6 +276,7 @@ export function ShiftApp() {
               <input
                 type="file"
                 accept="image/*"
+                disabled={busy || recording}
                 multiple
                 onChange={(event) => onPhotosPicked(event.target.files)}
               />
@@ -230,29 +304,42 @@ export function ShiftApp() {
               {busy ? "Reading the shift…" : "Build tomorrow's lists"}
             </button>
           </div>
-          {error ? <p className="error">{error}</p> : null}
+          {error ? <p className="error" role="alert">{error}</p> : null}
         </div>
 
         <div className="card">
           <h2>How to read this</h2>
           <p className="hint">
-            Tap a source on any list line to open the memo sentence or photo it came from. A planted
-            instruction in the sample notes is flagged and ignored. Owner approve, hold, and edit
-            arrive next.
+            Tap a source on any list line to open the memo sentence or photo it came from. Then
+            approve, hold, or edit each line. Every choice goes in the action log.
           </p>
-          {result ? <p className="notice">{result.notice}</p> : <p className="hint">No lists yet.</p>}
+          <p className="hint">
+            The sample notes contain a planted instruction to order everything. It is flagged, not
+            followed.
+          </p>
+          {result ? null : <p className="hint">No lists yet.</p>}
         </div>
       </section>
 
       {result ? (
         <section className="card" style={{ marginTop: 16 }} ref={resultsRef}>
+          {result.cached ? (
+            <p className="banner" role="status">
+              <strong>
+                {CACHE_REASONS[result.cached.reason]}, showing last live result from{" "}
+                {formatTime(result.cached.at)}.
+              </strong>{" "}
+              {result.notice}
+            </p>
+          ) : (
+            <p className="notice">{result.notice}</p>
+          )}
           <h2>Memo transcript</h2>
-          <p className="notice">{result.notice}</p>
           <div className="transcript" ref={sourceRef}>
-            {sentences.length === 0 ? <p>No transcript returned.</p> : null}
-            {sentences.map((sentence) => (
+            {sentences.length === 0 ? <p>No memo in this shift.</p> : null}
+            {sentences.map((sentence, index) => (
               <p
-                key={sentence}
+                key={index}
                 className={
                   activeSource?.kind === "memo" && sentenceMatches(sentence, activeSource.quote)
                     ? "hit"
@@ -271,48 +358,41 @@ export function ShiftApp() {
               {` · “${activeSource.quote}”`}
             </p>
           ) : null}
-          {result.lists.flaggedInstructions.length > 0 ? (
-            <div className="flag">
-              Flagged instruction, not followed: {result.lists.flaggedInstructions[0].quote}
-            </div>
+          {result.lists.flaggedInstructions.map((flag, index) => (
+            <p className="flag" key={index}>
+              <strong>Flagged instruction, not followed:</strong> “{flag.quote}” (
+              {flag.source.kind === "memo" ? "memo" : flag.source.photoId})
+            </p>
+          ))}
+          {result.lists.unsourcedCount ? (
+            <p className="flag">
+              Left out {result.lists.unsourcedCount} line(s) that had no source in the memo or photos.
+            </p>
           ) : null}
-          <div className="lists" style={{ marginTop: 16 }}>
-            <ListCard title="Prep" lines={result.lists.prep} onSource={openSource} />
-            <ListCard title="Order" lines={result.lists.order} onSource={openSource} />
-            <ListCard title="Repair" lines={result.lists.repair} onSource={openSource} />
+          <div className="lists">
+            {LISTS.map(({ name, title }) => (
+              <ListCard
+                key={name}
+                title={title}
+                lines={result.lists[name]}
+                review={review}
+                onSource={openSource}
+                onDecide={(line, decision) =>
+                  setReview((current) => decide(current, name, line, decision, now()))
+                }
+                onEdit={(line, text) =>
+                  setReview((current) => editLine(current, name, line, text, now()))
+                }
+              />
+            ))}
           </div>
         </section>
       ) : null}
-    </main>
-  );
-}
 
-function ListCard({
-  title,
-  lines,
-  onSource,
-}: {
-  title: string;
-  lines: ShiftLine[];
-  onSource: (source: LineSource) => void;
-}) {
-  return (
-    <div>
-      <h2>{title}</h2>
-      {lines.length === 0 ? <p className="hint">No lines.</p> : null}
-      {lines.map((line) => (
-        <div className="line" key={line.id}>
-          <strong>{line.text}</strong>
-          {line.priceNote ? <div className="source">{line.priceNote}</div> : null}
-          <button type="button" className="source-link" onClick={() => onSource(line.source)}>
-            Source: {line.source.kind === "memo" ? "memo" : line.source.photoId || "photo"}
-            {line.source.timestamp ? ` · ${line.source.timestamp}` : ""}
-            {line.source.region ? ` · ${line.source.region}` : ""}
-            {` · “${line.source.quote}”`}
-          </button>
-        </div>
-      ))}
-    </div>
+      {result || review.log.length > 0 ? (
+        <ActionLog review={review} onStartOver={startOver} />
+      ) : null}
+    </main>
   );
 }
 
