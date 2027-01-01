@@ -2,7 +2,14 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { demoLists } from "@/lib/demo-result";
-import { analyzeWithGemini, geminiConfigured, MODEL_ID, type MediaPart } from "@/lib/gemini";
+import {
+  analyzeWithGemini,
+  geminiConfigured,
+  MODEL_ID,
+  probeGemini,
+  sanitizeGeminiError,
+  type MediaPart,
+} from "@/lib/gemini";
 import {
   AUDIO_TYPES,
   MAX_AUDIO_BYTES,
@@ -72,6 +79,8 @@ export async function POST(request: Request) {
   }
 
   const useSample = String(form.get("sample") || "") === "1";
+  const probe = String(form.get("probe") || "");
+  const note = String(form.get("note") || "").trim();
   let audio: MediaPart | undefined;
   const photos: MediaPart[] = [];
   let total = 0;
@@ -121,7 +130,7 @@ export async function POST(request: Request) {
     return jsonError("Those files together are too large. Remove a photo and try again.", 400);
   }
 
-  if (!audio && photos.length === 0) {
+  if (!audio && photos.length === 0 && !note && probe !== "text") {
     return jsonError("Add a voice memo, a photo, or load the sample shift.", 400);
   }
 
@@ -137,7 +146,27 @@ export async function POST(request: Request) {
   }
 
   try {
-    const lists = await analyzeWithGemini({ audio, photos });
+    if (probe) {
+      const prompt =
+        probe === "text"
+          ? note || "Reply with exactly: SHIFT_NOTE_TEXT_OK"
+          : probe === "audio"
+            ? "Transcribe this closing memo. Include the sentence about Meyer lemons."
+            : probe === "image"
+              ? "Read this close sheet photo. What restaurant name is printed at the top?"
+              : "You have a voice memo and photos. Name the restaurant, one prep item, and the lime invoice price.";
+      const started = Date.now();
+      const excerpt = await probeGemini({ audio, photos, note: prompt, prompt });
+      return NextResponse.json({
+        mode: "live",
+        model: MODEL_ID,
+        probe,
+        ms: Date.now() - started,
+        excerpt: excerpt.slice(0, 800),
+      });
+    }
+
+    const lists = await analyzeWithGemini({ audio, photos, note });
     return NextResponse.json({
       mode: "live",
       model: MODEL_ID,
@@ -147,9 +176,10 @@ export async function POST(request: Request) {
     });
   } catch (error) {
     const aborted = error instanceof Error && error.name === "AbortError";
+    const detail = sanitizeGeminiError(error);
     const message = aborted
       ? "Gemini took too long. Try again with a shorter memo or fewer photos."
       : "Gemini could not read this shift. Check the memo and photos, then retry.";
-    return jsonError(message, aborted ? 504 : 502);
+    return NextResponse.json({ error: message, detail }, { status: aborted ? 504 : 502 });
   }
 }
