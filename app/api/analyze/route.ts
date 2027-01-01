@@ -68,7 +68,7 @@ export async function POST(request: Request) {
   try {
     form = await request.formData();
   } catch {
-    return jsonError("Could not read the upload. Try a smaller memo or photo.", 400);
+    return jsonError("Add a voice memo, a photo, or load the sample shift.", 400);
   }
 
   const useSample = String(form.get("sample") || "") === "1";

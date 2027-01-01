@@ -39,7 +39,7 @@ npm run probe:gemini
 
 ## Live URL
 
-The public URL is added here after publish.
+The public URL is added here after the first publish is confirmed. Judges should be able to open it with no login. Until `GEMINI_API_KEY` is added as a server secret, the live app stays in labeled demo mode.
 
 ## Disclosures
 

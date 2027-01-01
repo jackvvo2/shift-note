@@ -119,6 +119,20 @@ button.secondary {
   color: var(--ink);
 }
 
+.file {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: #efe4d4;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.file input {
+  display: none;
+}
+
 button:disabled {
   opacity: 0.55;
   cursor: not-allowed;

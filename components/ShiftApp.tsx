@@ -19,6 +19,7 @@ export function ShiftApp() {
   const [result, setResult] = useState<AnalyzeResponse | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const resultsRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     fetch("/api/status")
@@ -115,6 +116,9 @@ export function ShiftApp() {
         throw new Error(data.error || "Analyze failed.");
       }
       setResult(data as AnalyzeResponse);
+      requestAnimationFrame(() => {
+        resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Analyze failed.");
     } finally {
@@ -163,14 +167,16 @@ export function ShiftApp() {
           </div>
           <p className="hint">Or upload a memo and photos from this phone.</p>
           <div className="row">
-            <label>
+            <label className="file">
+              Upload memo
               <input
                 type="file"
                 accept="audio/*"
                 onChange={(event) => onAudioPicked(event.target.files)}
               />
             </label>
-            <label>
+            <label className="file">
+              Upload photos
               <input
                 type="file"
                 accept="image/*"
@@ -210,8 +216,9 @@ export function ShiftApp() {
       </section>
 
       {result ? (
-        <section className="card" style={{ marginTop: 16 }}>
+        <section className="card" style={{ marginTop: 16 }} ref={resultsRef}>
           <h2>Memo transcript</h2>
+          <p className="notice">{result.notice}</p>
           <p className="transcript">{result.lists.transcript || "No transcript returned."}</p>
           {result.lists.flaggedInstructions.length > 0 ? (
             <div className="flag">
