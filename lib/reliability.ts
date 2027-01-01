@@ -1,14 +1,18 @@
+import { errorSignal } from "./tier-signal.ts";
+
 export type FailureReason = "busy" | "quota" | "timeout" | "other";
 
 export class GeminiFailure extends Error {
   reason: FailureReason;
   attempts: number;
+  signal: string;
 
   constructor(reason: FailureReason, attempts: number, cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause));
     this.name = "GeminiFailure";
     this.reason = reason;
     this.attempts = attempts;
+    this.signal = errorSignal(cause);
   }
 }
 
@@ -21,7 +25,7 @@ type RetryOptions = {
 
 /**
  * Runs one Gemini call and retries it once, only on a 503. A 429 is never retried:
- * the free tier allows 20 requests a day, so a retry only spends more quota.
+ * the quota is already used up, so a retry only spends more of it.
  */
 export async function callOnceWithRetry<T>(
   call: (signal: AbortSignal) => Promise<T>,

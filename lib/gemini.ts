@@ -3,6 +3,7 @@ import { GEMINI_BUDGET_MS, MIN_RETRY_MS, RETRY_BACKOFF_MS } from "./limits";
 import { normalizeLists } from "./normalize";
 import { callOnceWithRetry } from "./reliability";
 import { LAST_PRICES, RESTAURANT } from "./sample";
+import { successSignal } from "./tier-signal";
 import type { ShiftLists } from "./types";
 
 export const MODEL_ID = "gemini-3.8-flash";
@@ -78,7 +79,7 @@ export function describeGeminiError(error: unknown): string {
 
 export async function analyzeWithGemini(
   input: GeminiInput,
-): Promise<{ lists: ShiftLists; attempts: number }> {
+): Promise<{ lists: ShiftLists; attempts: number; signal: string }> {
   const key = apiKey();
   if (!key) throw new Error("GEMINI_API_KEY is not set");
 
@@ -107,12 +108,13 @@ export async function analyzeWithGemini(
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         },
       });
-      return JSON.parse(response.text || "") as unknown;
+      return { raw: JSON.parse(response.text || "") as unknown, signal: successSignal(response) };
     },
     { budgetMs: GEMINI_BUDGET_MS, backoffMs: RETRY_BACKOFF_MS, minRetryMs: MIN_RETRY_MS },
   );
 
-  return { lists: normalizeLists(value, photoIds, Boolean(input.audio)), attempts };
+  const lists = normalizeLists(value.raw, photoIds, Boolean(input.audio));
+  return { lists, attempts, signal: value.signal };
 }
 
 function normalizeAudioMime(mimeType: string): string {

@@ -13,9 +13,9 @@ export type RateRule = { by: "cookie" | "ip"; windowMs: number; max: number };
 const TEN_MINUTES = 10 * 60 * 1000;
 const ONE_DAY = 24 * 60 * 60 * 1000;
 
-// Gemini's free tier allows 20 requests a day for the whole site, and one analysis uses
-// up to 2. The daily rules keep any one visitor under that; 10-minute rules alone would
-// not. The address rule is looser because several people can share one network.
+// One Gemini quota serves the whole site, and one analysis uses up to 2 requests. These
+// were sized for the free tier's 20 a day: the daily rules keep any one visitor under
+// that, which 10-minute rules alone would not. The address rule is looser because several people can share one network.
 export const RATE_LIMITS: RateRule[] = [
   { by: "cookie", windowMs: TEN_MINUTES, max: 3 },
   { by: "ip", windowMs: TEN_MINUTES, max: 6 },

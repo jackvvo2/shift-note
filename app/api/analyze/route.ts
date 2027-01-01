@@ -33,14 +33,18 @@ function jsonError(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
 
-function reply(body: AnalyzeResponse, attempts: number) {
-  // Lets a test count how many quota-spending Gemini requests one click made.
-  return NextResponse.json(body, { headers: { "x-gemini-attempts": String(attempts) } });
+/** For checks: how many Gemini requests one click made, and which quota served them. */
+function geminiHeaders(attempts: number, signal: string) {
+  return { "x-gemini-attempts": String(attempts), "x-gemini-signal": signal };
+}
+
+function reply(body: AnalyzeResponse, attempts: number, signal = "none") {
+  return NextResponse.json(body, { headers: geminiHeaders(attempts, signal) });
 }
 
 const FAILURE_MESSAGES: Record<FailureReason, string> = {
   busy: "Gemini is busy right now, so your notes were not read. Try again in a minute.",
-  quota: "The free Gemini limit is used up for now, so your notes were not read. Try again later.",
+  quota: "The Gemini limit is used up for now, so your notes were not read. Try again later.",
   timeout: "Gemini took too long, so your notes were not read. Try a shorter memo or fewer photos.",
   other: "Gemini could not read this shift. Check the memo and photos, then try again.",
 };
@@ -52,7 +56,7 @@ function rateLimitMessage({ rule, retryAt }: Extract<RateDecision, { allowed: fa
       ? `about ${minutes} minute${minutes === 1 ? "" : "s"}`
       : `about ${Math.ceil(minutes / 60)} hour${minutes <= 60 ? "" : "s"}`;
   const who = rule.by === "cookie" ? "You have" : "Your network has";
-  return `${who} used ${rule.max} analyses for now. Everyone shares one small free Gemini limit, so please try again in ${wait}.`;
+  return `${who} used ${rule.max} analyses for now. Everyone shares one small Gemini limit, so please try again in ${wait}.`;
 }
 
 /** Only for a live call that Gemini just refused with a 429 or 503. */
@@ -207,7 +211,7 @@ async function analyze(request: NextRequest, visitor: Visitor): Promise<NextResp
   }
 
   try {
-    const { lists, attempts } = await analyzeWithGemini({ audio, photos });
+    const { lists, attempts, signal } = await analyzeWithGemini({ audio, photos });
     if (useSample && countLines(lists) > 0) {
       await saveSample(lists, MODEL_ID).catch((error: unknown) => {
         console.error("sample cache write failed:", error instanceof Error ? error.message : error);
@@ -222,10 +226,12 @@ async function analyze(request: NextRequest, visitor: Visitor): Promise<NextResp
         notice: `Live result from ${MODEL_ID}. Nothing has been ordered.`,
       },
       attempts,
+      signal,
     );
   } catch (error) {
     const reason = error instanceof GeminiFailure ? error.reason : "other";
     const attempts = error instanceof GeminiFailure ? error.attempts : 0;
+    const signal = error instanceof GeminiFailure ? error.signal : "none";
     console.error(`gemini failed (${reason}, ${attempts} attempts):`, describeGeminiError(error));
 
     const cached = useSample ? await cachedSample(reason) : null;
@@ -240,12 +246,13 @@ async function analyze(request: NextRequest, visitor: Visitor): Promise<NextResp
           cached: { at: cached.capturedAt, reason: cached.reason },
         },
         attempts,
+        signal,
       );
     }
     const status = { busy: 503, quota: 429, timeout: 504, other: 502 }[reason];
     return NextResponse.json(
       { error: FAILURE_MESSAGES[reason] },
-      { status, headers: { "x-gemini-attempts": String(attempts) } },
+      { status, headers: geminiHeaders(attempts, signal) },
     );
   }
 }

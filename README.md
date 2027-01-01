@@ -23,10 +23,10 @@ Native audio and image parts are sent inline. A live probe on 1 Jan 2027 confirm
 
 ### When Gemini is busy
 
-- A 503 gets one automatic retry after a short wait. A 429 is not retried, because that would use more of the free quota.
+- A 503 gets one automatic retry after a short wait. A 429 is not retried, because that would use more quota.
 - The last successful live result for the **synthetic sample shift** is kept in Postgres. Every analysis calls Gemini first. Only if that live call returns 429, or still returns 503 after the retry, does the sample show the saved result, with a banner giving the time it was made. The API response says `"source": "cache"` instead of `"source": "live"`.
 - The first saved result is a real `gemini-3.8-flash` response recorded from the live app on 1 Jan 2027. Each successful live sample run replaces it.
-- Each visitor gets 3 analyses in 10 minutes and 8 in a day, so one person cannot use up the free Gemini quota. The limit uses a cookie and the network address, stored only as a hash and deleted after the window ends. One network gets 6 in 10 minutes and 8 in a day.
+- Each visitor gets 3 analyses in 10 minutes and 8 in a day, so one person cannot use up the Gemini quota. The limit uses a cookie and the network address, stored only as a hash and deleted after the window ends. One network gets 6 in 10 minutes and 8 in a day.
 - A visitor's own memo and photos are never saved, and never get the sample's lists. They see a clear message and can try again.
 
 ## Run locally
