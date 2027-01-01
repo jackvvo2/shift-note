@@ -189,8 +189,12 @@ Rules:
 - photoId values must be one of: ${photoIds.join(", ") || "(none)"}.
 - Transcribe the memo into transcript. If there is no audio, transcript can summarize the photos.
 - Compare invoice prices with this synthetic last-price list and fill priceNote when a price jumped: ${JSON.stringify(LAST_PRICES)}.
+- If a photo is an invoice, put each invoice item on the order list with the invoice price. Include limes when they appear.
+- If a photo is a close sheet, use it for prep quantities and 86 items.
+- If a photo is an equipment note, put the repair on the repair list.
 - Use short ids like prep-1, order-1, repair-1.
 - Do not invent items that are not supported by the memo or photos.
+- Every list line must keep a source.quote copied from the memo or photo.
 - Nothing is ordered. You only draft lists.`;
 }
 
@@ -207,7 +211,7 @@ function normalizeLists(raw: ShiftLists): ShiftLists {
         quote: String(line.source?.quote || line.text || "").trim(),
         region: line.source?.region,
       },
-    }));
+    })).filter((line) => line.text && line.source.quote);
 
   return {
     transcript: String(raw.transcript || "").trim(),

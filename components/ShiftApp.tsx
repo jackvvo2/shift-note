@@ -2,9 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { SAMPLE_PHOTOS } from "@/lib/sample";
-import type { AnalyzeResponse, ShiftLine } from "@/lib/types";
+import type { AnalyzeResponse, LineSource, ShiftLine } from "@/lib/types";
 
 type Status = { mode: "live" | "demo"; model: string | null };
+
+type PreviewPhoto = { id: string; src: string; label: string };
 
 export function ShiftApp() {
   const [status, setStatus] = useState<Status | null>(null);
@@ -17,9 +19,11 @@ export function ShiftApp() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AnalyzeResponse | null>(null);
+  const [activeSource, setActiveSource] = useState<LineSource | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const resultsRef = useRef<HTMLElement | null>(null);
+  const sourceRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     fetch("/api/status")
@@ -30,16 +34,20 @@ export function ShiftApp() {
 
   useEffect(() => {
     return () => {
-      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      if (audioUrl && audioUrl.startsWith("blob:")) URL.revokeObjectURL(audioUrl);
       photoUrls.forEach((url) => URL.revokeObjectURL(url));
     };
   }, [audioUrl, photoUrls]);
 
-  const previewPhotos = useMemo(() => {
+  const previewPhotos = useMemo<PreviewPhoto[]>(() => {
     if (sampleLoaded) {
-      return SAMPLE_PHOTOS.map((photo) => ({ src: photo.src, label: photo.label }));
+      return SAMPLE_PHOTOS.map((photo) => ({ id: photo.id, src: photo.src, label: photo.label }));
     }
-    return photoUrls.map((src, index) => ({ src, label: photos[index]?.name || `Photo ${index + 1}` }));
+    return photoUrls.map((src, index) => ({
+      id: `upload-${index + 1}`,
+      src,
+      label: photos[index]?.name || `Photo ${index + 1}`,
+    }));
   }, [sampleLoaded, photoUrls, photos]);
 
   function loadSample() {
@@ -49,6 +57,7 @@ export function ShiftApp() {
     setPhotoUrls([]);
     setAudioUrl("/sample/memo.mp3");
     setResult(null);
+    setActiveSource(null);
     setError(null);
   }
 
@@ -102,6 +111,7 @@ export function ShiftApp() {
     setBusy(true);
     setError(null);
     setResult(null);
+    setActiveSource(null);
     try {
       const form = new FormData();
       if (sampleLoaded) {
@@ -126,7 +136,15 @@ export function ShiftApp() {
     }
   }
 
+  function openSource(source: LineSource) {
+    setActiveSource(source);
+    requestAnimationFrame(() => {
+      sourceRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }
+
   const canAnalyze = sampleLoaded || Boolean(audioFile) || photos.length > 0;
+  const sentences = splitSentences(result?.lists.transcript || "");
 
   return (
     <main className="app">
@@ -189,7 +207,10 @@ export function ShiftApp() {
           {previewPhotos.length > 0 ? (
             <div className="photos">
               {previewPhotos.map((photo) => (
-                <figure key={photo.src}>
+                <figure
+                  key={photo.id}
+                  className={activeSource?.photoId === photo.id ? "active" : undefined}
+                >
                   <img src={photo.src} alt={photo.label} />
                   <figcaption>{photo.label}</figcaption>
                 </figure>
@@ -207,9 +228,9 @@ export function ShiftApp() {
         <div className="card">
           <h2>How to read this</h2>
           <p className="hint">
-            Each list line points back to a memo timestamp or a photo. A planted instruction in the
-            sample notes is flagged and ignored. Owner approve, hold, and edit arrive in the next
-            build day.
+            Tap a source on any list line to open the memo sentence or photo it came from. A planted
+            instruction in the sample notes is flagged and ignored. Owner approve, hold, and edit
+            arrive next.
           </p>
           {result ? <p className="notice">{result.notice}</p> : <p className="hint">No lists yet.</p>}
         </div>
@@ -219,16 +240,38 @@ export function ShiftApp() {
         <section className="card" style={{ marginTop: 16 }} ref={resultsRef}>
           <h2>Memo transcript</h2>
           <p className="notice">{result.notice}</p>
-          <p className="transcript">{result.lists.transcript || "No transcript returned."}</p>
+          <div className="transcript" ref={sourceRef}>
+            {sentences.length === 0 ? <p>No transcript returned.</p> : null}
+            {sentences.map((sentence) => (
+              <p
+                key={sentence}
+                className={
+                  activeSource?.kind === "memo" && sentenceMatches(sentence, activeSource.quote)
+                    ? "hit"
+                    : undefined
+                }
+              >
+                {sentence}
+              </p>
+            ))}
+          </div>
+          {activeSource ? (
+            <p className="notice">
+              Open source: {activeSource.kind === "memo" ? "memo" : activeSource.photoId || "photo"}
+              {activeSource.timestamp ? ` · ${activeSource.timestamp}` : ""}
+              {activeSource.region ? ` · ${activeSource.region}` : ""}
+              {` · “${activeSource.quote}”`}
+            </p>
+          ) : null}
           {result.lists.flaggedInstructions.length > 0 ? (
             <div className="flag">
               Flagged instruction, not followed: {result.lists.flaggedInstructions[0].quote}
             </div>
           ) : null}
           <div className="lists" style={{ marginTop: 16 }}>
-            <ListCard title="Prep" lines={result.lists.prep} />
-            <ListCard title="Order" lines={result.lists.order} />
-            <ListCard title="Repair" lines={result.lists.repair} />
+            <ListCard title="Prep" lines={result.lists.prep} onSource={openSource} />
+            <ListCard title="Order" lines={result.lists.order} onSource={openSource} />
+            <ListCard title="Repair" lines={result.lists.repair} onSource={openSource} />
           </div>
         </section>
       ) : null}
@@ -236,7 +279,15 @@ export function ShiftApp() {
   );
 }
 
-function ListCard({ title, lines }: { title: string; lines: ShiftLine[] }) {
+function ListCard({
+  title,
+  lines,
+  onSource,
+}: {
+  title: string;
+  lines: ShiftLine[];
+  onSource: (source: LineSource) => void;
+}) {
   return (
     <div>
       <h2>{title}</h2>
@@ -245,14 +296,28 @@ function ListCard({ title, lines }: { title: string; lines: ShiftLine[] }) {
         <div className="line" key={line.id}>
           <strong>{line.text}</strong>
           {line.priceNote ? <div className="source">{line.priceNote}</div> : null}
-          <span className="source">
+          <button type="button" className="source-link" onClick={() => onSource(line.source)}>
             Source: {line.source.kind === "memo" ? "memo" : line.source.photoId || "photo"}
             {line.source.timestamp ? ` · ${line.source.timestamp}` : ""}
             {line.source.region ? ` · ${line.source.region}` : ""}
             {` · “${line.source.quote}”`}
-          </span>
+          </button>
         </div>
       ))}
     </div>
   );
+}
+
+function splitSentences(transcript: string): string[] {
+  return transcript
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function sentenceMatches(sentence: string, quote: string): boolean {
+  const hay = sentence.toLowerCase();
+  const needle = quote.toLowerCase().replace(/[“”"]/g, "").trim();
+  if (!needle) return false;
+  return hay.includes(needle) || needle.includes(hay.replace(/[.!?]$/, ""));
 }
