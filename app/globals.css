@@ -378,7 +378,9 @@ textarea {
   .grid.two {
     grid-template-columns: 1fr 1fr;
   }
+}
 
+@media (min-width: 960px) {
   .lists {
     grid-template-columns: 1fr 1fr 1fr;
   }
