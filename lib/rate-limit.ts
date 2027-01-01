@@ -9,9 +9,7 @@ const memory = new Map<string, { used: number; expiresAt: number }>();
 /** Counts one analysis against every rule, stopping at the first one that is used up. */
 export async function countAnalysis(visitor: Visitor): Promise<RateDecision> {
   for (const rule of RATE_LIMITS) {
-    const who = rule.by === "cookie" ? visitor.cookieHash : visitor.ipHash;
-    if (!who) continue;
-    const key = `${rule.by}:${rule.windowMs}:${who}`;
+    const key = `cookie:${rule.windowMs}:${visitor.cookieHash}`;
     const blockedUntil = await takeStored(key, rule).catch((error: unknown) => {
       // Without the database the limit still holds within this server process.
       console.error("rate limit store failed:", error instanceof Error ? error.message : error);

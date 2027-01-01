@@ -1,6 +1,7 @@
 // Runs the built app against a fake Gemini. Uses no quota. Needs `npm run build` first.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { startFakeGemini } from "./fake-gemini.mjs";
 
 const PORT = 3100;
@@ -17,8 +18,7 @@ let serverLog = "";
 app.stdout.on("data", (chunk) => (serverLog += chunk));
 app.stderr.on("data", (chunk) => (serverLog += chunk));
 
-let visitor = 0;
-const newVisitor = () => ({ ip: `10.0.0.${(visitor += 1)}`, cookie: "" });
+const newVisitor = () => ({ cookie: "" });
 
 async function analyze(fields, ...responses) {
   return analyzeAs(newVisitor(), fields, ...responses);
@@ -33,7 +33,7 @@ async function analyzeAs(who, fields, ...responses) {
   const response = await fetch(`${BASE}/api/analyze`, {
     method: "POST",
     body: form,
-    headers: { "x-forwarded-for": who.ip, cookie: who.cookie },
+    headers: { cookie: who.cookie },
   });
   who.cookie = response.headers.get("set-cookie")?.split(";")[0] ?? who.cookie;
   const text = await response.text();
@@ -106,23 +106,21 @@ try {
     assert.match(blocked.body.error, /You have used 3 analyses.*about 10 minutes/);
     assert.equal(blocked.body.lists, undefined);
     assert.equal(blocked.calls, 0);
-    who.ip = newVisitor().ip;
-    assert.equal((await analyzeAs(who, sample, "ok")).calls, 0, "a new address must not reset it");
   });
-  await check("one address without cookies: 6 in 10 minutes, also when sent all at once", async () => {
-    const { ip } = newVisitor();
+  await check("one browser sending 12 at once: still only 3 reach Gemini", async () => {
+    const cookie = `shift-note-visitor=${randomUUID()}`;
     gemini.state.calls = 0;
     gemini.state.queue = [];
     const statuses = await Promise.all(
       Array.from({ length: 12 }, async () => {
         const body = new FormData();
         body.append("sample", "1");
-        const headers = { "x-forwarded-for": ip };
+        const headers = { cookie };
         return (await fetch(`${BASE}/api/analyze`, { method: "POST", body, headers })).status;
       }),
     );
-    assert.equal(statuses.filter((status) => status === 200).length, 6);
-    assert.equal(gemini.state.calls, 6);
+    assert.equal(statuses.filter((status) => status === 200).length, 3);
+    assert.equal(gemini.state.calls, 3);
   });
   await check("rejected input does not use up a visitor's tries", async () => {
     const who = newVisitor();

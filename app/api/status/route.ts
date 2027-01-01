@@ -1,15 +1,13 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse } from "next/server";
 import { geminiConfigured, MODEL_ID } from "@/lib/gemini";
-import { addressHeaders } from "@/lib/visitor";
 
 export const runtime = "nodejs";
 
-export async function GET(request: NextRequest) {
+export async function GET() {
   const live = geminiConfigured();
   return NextResponse.json({
     mode: live ? "live" : "demo",
     model: live ? MODEL_ID : null,
     restaurant: "Marigold Counter",
-    addresses: addressHeaders(request),
   });
 }

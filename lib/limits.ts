@@ -8,19 +8,17 @@ export const GEMINI_BUDGET_MS = 25_000;
 export const RETRY_BACKOFF_MS = 1_500;
 export const MIN_RETRY_MS = 6_000;
 
-export type RateRule = { by: "cookie" | "ip"; windowMs: number; max: number };
+export type RateRule = { windowMs: number; max: number };
 
 const TEN_MINUTES = 10 * 60 * 1000;
 const ONE_DAY = 24 * 60 * 60 * 1000;
 
 // One Gemini quota serves the whole site, and one analysis uses up to 2 requests. These
 // were sized for the free tier's 20 a day: the daily rules keep any one visitor under
-// that, which 10-minute rules alone would not. The address rule is looser because several people can share one network.
+// that, which 10-minute rules alone would not.
 export const RATE_LIMITS: RateRule[] = [
-  { by: "cookie", windowMs: TEN_MINUTES, max: 3 },
-  { by: "ip", windowMs: TEN_MINUTES, max: 6 },
-  { by: "cookie", windowMs: ONE_DAY, max: 8 },
-  { by: "ip", windowMs: ONE_DAY, max: 8 },
+  { windowMs: TEN_MINUTES, max: 3 },
+  { windowMs: ONE_DAY, max: 8 },
 ];
 
 export const AUDIO_TYPES = new Set([

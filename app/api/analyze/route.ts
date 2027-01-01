@@ -55,8 +55,7 @@ function rateLimitMessage({ rule, retryAt }: Extract<RateDecision, { allowed: fa
     minutes < 60
       ? `about ${minutes} minute${minutes === 1 ? "" : "s"}`
       : `about ${Math.ceil(minutes / 60)} hour${minutes <= 60 ? "" : "s"}`;
-  const who = rule.by === "cookie" ? "You have" : "Your network has";
-  return `${who} used ${rule.max} analyses for now. Everyone shares one small Gemini limit, so please try again in ${wait}.`;
+  return `You have used ${rule.max} analyses for now. Everyone shares one small Gemini limit, so please try again in ${wait}.`;
 }
 
 /** Only for a live call that Gemini just refused with a 429 or 503. */
